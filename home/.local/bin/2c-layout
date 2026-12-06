@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#
+# Script name: 2c-layout
+# Description: Swap this workspace between tiled and fullscreen (same as Super+z).
+# Dependencies: dmenu, fzf, rofi, qtspace
+# Contributors: bb
+#
+# Super+z still does this in-process. This menu calls qtspace once, which
+# hits the same Max/MonadTall hook. Do not bind the mouse button here.
+
+set -euo pipefail
+
+# shellcheck disable=SC1091
+source ./_dm-helper.sh 2>/dev/null || source _dm-helper.sh 2>/dev/null
+
+source_dmscripts_configs
+
+if configs_are_different; then
+    echo "$(date): configs are different" >>"$DM_CONFIG_DIFF_LOGFILE"
+    sleep 1
+fi
+
+QTSPACE="${HOME}/.local/bin/qtspace"
+TILED_LABEL="Tiled"
+FULL_LABEL="Fullscreen"
+
+read_layout() {
+    local status
+    status="$("$QTSPACE")" || return 1
+    WS="$(printf '%s\n' "$status" | awk 'NR==1 && $1=="workspace" { print $2 }')"
+    LAYOUT="$(printf '%s\n' "$status" | awk 'NR==1 { for (i=1;i<=NF;i++) if ($i=="layout") { print $(i+1); exit } }')"
+    [ -n "${WS:-}" ] && [ -n "${LAYOUT:-}" ]
+}
+
+mark() {
+    local label="$1"
+    local active="$2"
+    if [ "$active" = 1 ]; then
+        printf '* %s\n' "$label"
+    else
+        printf '%s\n' "$label"
+    fi
+}
+
+apply_layout() {
+    local mode="$1"
+    local label="$2"
+    local err
+    err="$(mktemp)"
+    if ! "$QTSPACE" "$mode" >/dev/null 2>"$err"; then
+        notify "Layout swap failed" >/dev/null 2>&1 || true
+        cat "$err" >&2
+        rm -f "$err"
+        return 1
+    fi
+    rm -f "$err"
+    notify "Layout: ${label}" >/dev/null 2>&1 || true
+}
+
+main() {
+    local tiled_on=0 full_on=0 options choice
+    if ! read_layout; then
+        notify "Could not read the workspace layout" >/dev/null 2>&1 || true
+        echo "could not read the workspace layout" >&2
+        exit 1
+    fi
+    [ "$LAYOUT" = "monadtall" ] && tiled_on=1
+    [ "$LAYOUT" = "max" ] && full_on=1
+
+    options="$(
+        mark "$TILED_LABEL" "$tiled_on"
+        mark "$FULL_LABEL" "$full_on"
+        printf '%s\n' "Quit"
+    )"
+
+    choice=$(printf '%s\n' "$options" | ${MENU} "Layout (workspace ${WS}):") || exit 0
+    choice="${choice#\* }"
+
+    case $choice in
+    "$TILED_LABEL")
+        [ "$tiled_on" -eq 1 ] && exit 0
+        apply_layout monadtall "$TILED_LABEL"
+        ;;
+    "$FULL_LABEL")
+        [ "$full_on" -eq 1 ] && exit 0
+        apply_layout max "$FULL_LABEL"
+        ;;
+    'Quit' | '')
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    MENU="$(get_menu_program "$@")"
+    main
+fi

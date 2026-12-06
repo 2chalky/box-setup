@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Print Queue Applet
+Exec=system-config-printer-applet
+Hidden=true
+NoDisplay=true
+Comment=Disabled: no printer on this machine.

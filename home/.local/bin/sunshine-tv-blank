@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Blank or unblank the HDMI TV without touching RandR.
+#
+# xrandr --off/--on on this LG/AVR chain drops the link and can leave Qtile
+# with a dummy 0x0 screen. DPMS only blanks the sink; the 1080p60 mode stays.
+
+set -euo pipefail
+
+if [ -z "${DISPLAY:-}" ] || [ -z "${XAUTHORITY:-}" ]; then
+    eval "$(systemctl --user show-environment | grep -E '^(DISPLAY|XAUTHORITY)=')"
+fi
+: "${DISPLAY:?no DISPLAY}"
+: "${XAUTHORITY:?no XAUTHORITY}"
+export DISPLAY XAUTHORITY
+
+case "${1:-blank}" in
+    blank|off)
+        xset s off || true
+        xset dpms force off
+        ;;
+    unblank|on)
+        xset dpms force on
+        xset s reset || true
+        ;;
+    *)
+        echo "usage: $0 blank|unblank" >&2
+        exit 2
+        ;;
+esac

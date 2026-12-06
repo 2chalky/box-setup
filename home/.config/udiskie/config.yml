@@ -1,0 +1,19 @@
+#           /\
+#          /**\
+#         /****\   /\               2chalky
+#        /      \ /**\              https://codeberg.org/2chalky
+#       /  /\    /    \
+#      /  /  \  /      \
+#     /  /    \/ /\     \
+#    /  /      \/  \/\   \
+# __/__/_______/___/__\___
+# udiskie.
+
+# Automount removable disks. Internal NVMe stays untouched.
+program_options:
+  automount: true
+  notify: true
+  tray: auto
+  appindicator: false
+  file_manager: false
+  terminal: false

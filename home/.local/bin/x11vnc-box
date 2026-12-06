@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Share the live Qtile X11 session on LAN :5900 (x11vnc).
+# Password file: ~/.vnc/passwd  (set with: x11vnc -storepasswd)
+set -euo pipefail
+
+DISPLAY_NUM="${DISPLAY:-:0}"
+AUTH=""
+# SDDM cookie is /run/sddm/xauth_* (root-only). ~/.Xauthority is often stale.
+shopt -s nullglob
+sddm_auth=(/run/sddm/xauth_*)
+shopt -u nullglob
+if ((${#sddm_auth[@]})) && [[ -r "${sddm_auth[0]}" ]]; then
+  AUTH="${sddm_auth[0]}"
+elif [[ -r /home/bb/.Xauthority ]]; then
+  AUTH=/home/bb/.Xauthority
+else
+  echo "x11vnc-box: no readable Xauthority (need root for /run/sddm/xauth_*)" >&2
+  exit 1
+fi
+
+PASSWD=/home/bb/.vnc/passwd
+LOG=/home/bb/.local/state/x11vnc.log
+mkdir -p "$(dirname "$LOG")"
+LISTEN="${X11VNC_LISTEN:-192.168.1.2}"
+
+exec /usr/bin/x11vnc \
+  -display "$DISPLAY_NUM" \
+  -auth "$AUTH" \
+  -rfbport 5900 \
+  -listen "$LISTEN" \
+  -rfbauth "$PASSWD" \
+  -forever \
+  -shared \
+  -repeat \
+  -noxdamage \
+  -o "$LOG"

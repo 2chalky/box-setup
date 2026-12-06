@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Compat: Super+p then g used to spawn dm-steam. Hub still lists 2c-steam.
+exec "${HOME}/.local/bin/2c-steam" "$@"

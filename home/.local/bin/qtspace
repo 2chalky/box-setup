@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Switch the Qtile workspace on the display, or swap MonadTall and fullscreen.
+
+Run as bb. From an SSH login that is user remote, use `su - bb` first.
+The Qtile socket is mode 600 in bb's cache. DISPLAY is taken from the
+desktop session when the shell does not have it.
+
+  qtspace                 show the workspace on the display
+  qtspace list            show every workspace
+  qtspace 2               show workspace 2
+  qtspace toggle          swap monadtall and fullscreen (Max)
+  qtspace max             fullscreen the current workspace
+  qtspace monadtall       MonadTall on the current workspace
+  qtspace 2 toggle        show workspace 2, then swap its layout
+
+Fullscreen is the Max layout: no gaps, and the focused window covers the bar.
+Workspace 10 is group 0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+PROG = "qtspace"
+MAX = {"max", "fullscreen", "full", "fs"}
+TALL = {"monadtall", "tall"}
+TOGGLE = {"toggle", "swap", "layout"}
+
+
+def die(msg: str) -> None:
+    print(f"{PROG}: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def load_session_env() -> None:
+    uid = os.getuid()
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    os.environ.setdefault(
+        "DBUS_SESSION_BUS_ADDRESS",
+        f"unix:path={os.environ['XDG_RUNTIME_DIR']}/bus",
+    )
+    if os.environ.get("DISPLAY") and os.environ.get("XAUTHORITY"):
+        return
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "--user", "show-environment"],
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return
+    for line in out.splitlines():
+        if line.startswith(("DISPLAY=", "XAUTHORITY=")) and "=" in line:
+            key, val = line.split("=", 1)
+            os.environ.setdefault(key, val)
+
+
+def qtile_cmd(*args: str) -> str:
+    load_session_env()
+    try:
+        proc = subprocess.run(
+            ["qtile", "cmd-obj", *args],
+            text=True,
+            capture_output=True,
+        )
+    except OSError as exc:
+        die(str(exc))
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "qtile is not running").strip()
+        die(err.splitlines()[-1] if err else "qtile is not running")
+    return proc.stdout
+
+
+def parse_json(raw: str):
+    text = raw.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        for index, char in enumerate(text):
+            if char in "{[":
+                try:
+                    return json.loads(text[index:])
+                except json.JSONDecodeError:
+                    break
+    die("could not read qtile's reply")
+
+
+def workspaces() -> list[str]:
+    payload = parse_json(qtile_cmd("-o", "root", "-f", "items", "-a", "group"))
+    try:
+        ok, names = payload
+    except (TypeError, ValueError):
+        die("could not list workspaces")
+    if not ok:
+        die("could not list workspaces")
+    return [str(name) for name in names if name != "hidden"]
+
+
+def group_info(name: str) -> dict:
+    info = parse_json(qtile_cmd("-o", "group", name, "-f", "info"))
+    if not isinstance(info, dict) or "name" not in info:
+        die(f"no workspace {name}")
+    return info
+
+
+def current_name() -> str:
+    info = parse_json(qtile_cmd("-o", "screen", "group", "-f", "info"))
+    if not isinstance(info, dict) or not info.get("name"):
+        die("no workspace is on the display")
+    return str(info["name"])
+
+
+def normalize_workspace(token: str, known: list[str]) -> str:
+    if token == "10":
+        token = "0"
+    if token not in known:
+        die(f"no workspace {token}")
+    return token
+
+
+def show(name: str) -> None:
+    qtile_cmd("-o", "group", name, "-f", "toscreen")
+    if group_info(name).get("screen") is None:
+        die(f"workspace {name} did not move to the display")
+
+
+def set_layout(name: str, layout: str) -> None:
+    qtile_cmd("-o", "group", name, "-f", "setlayout", "-a", layout)
+    got = group_info(name).get("layout")
+    if got != layout:
+        die(f"workspace {name} stayed on {got}")
+
+
+def toggle_layout(name: str) -> None:
+    current = group_info(name).get("layout")
+    set_layout(name, "monadtall" if current == "max" else "max")
+
+
+def focus_text(info: dict) -> str:
+    focus = info.get("focus") or ""
+    focus = " ".join(str(focus).split())
+    if len(focus) > 72:
+        return focus[:71] + "…"
+    return focus
+
+
+def print_status(name: str | None = None) -> None:
+    if name is None:
+        name = current_name()
+    info = group_info(name)
+    where = "on display" if info.get("screen") is not None else "off display"
+    print(f"workspace {name}  layout {info.get('layout')}  {where}")
+    focus = focus_text(info)
+    if focus:
+        print(f"focus: {focus}")
+
+
+def print_list() -> None:
+    shown = current_name()
+    for name in workspaces():
+        info = group_info(name)
+        mark = "*" if name == shown else " "
+        focus = focus_text(info)
+        print(f"{mark} {name:<2} {str(info.get('layout')):<10} {focus}")
+
+
+def usage() -> None:
+    print(__doc__.strip())
+
+
+def main(argv: list[str]) -> None:
+    if argv in ([], ["status"]):
+        print_status()
+        return
+    if argv in (["-h"], ["--help"], ["help"]):
+        usage()
+        return
+    if argv == ["list"]:
+        print_list()
+        return
+
+    known = workspaces()
+    workspace: str | None = None
+    layout: str | None = None
+    for arg in argv:
+        low = arg.lower()
+        if low in MAX or low in TALL or low in TOGGLE:
+            if layout is not None:
+                die("pass one layout action")
+            layout = low
+            continue
+        if workspace is not None:
+            die(f"unexpected argument {arg}")
+        workspace = normalize_workspace(arg, known)
+
+    if workspace:
+        show(workspace)
+    target = workspace or current_name()
+    if layout in TOGGLE:
+        toggle_layout(target)
+    elif layout in MAX:
+        set_layout(target, "max")
+    elif layout in TALL:
+        set_layout(target, "monadtall")
+    print_status(target)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

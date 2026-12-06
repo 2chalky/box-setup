@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#
+# Script name: conky-toggle
+# Description: Toggle conky on/off.
+# GitLab: https://www.gitlab.com/dtos/etc/dtos-local-bin
+# License: https://www.gitlab.com/dtos/etc/dtos-local-bin
+# Contributors: Derek Taylor
+
+myConky="$HOME/.config/conky/qtile/01/doom-one.conf"
+pgrep -f conky &> /dev/null && killall conky || conky -c "$myConky"

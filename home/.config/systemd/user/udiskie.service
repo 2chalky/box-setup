@@ -1,0 +1,13 @@
+[Unit]
+Description=Automount removable USB disks
+Documentation=man:udiskie(8)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/udiskie --config %h/.config/udiskie/config.yml
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

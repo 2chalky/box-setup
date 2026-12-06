@@ -1,0 +1,2 @@
+#!/bin/sh
+feh --no-fehbg --bg-fill --image-bg '#ffffff' '/home/bb/Pictures/wallpapers/dracula-circuit-2.jpg' 

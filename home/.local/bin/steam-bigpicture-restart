@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Kill Steam and relaunch Gamepad UI (Big Picture).
+# Qtile: Super+Shift+g
+
+set -u
+
+LAUNCH="${HOME}/.local/bin/steam-bigpicture"
+STEAM="${HOME}/.local/bin/steam"
+if [ ! -x "$STEAM" ]; then
+    STEAM="$(command -v steam || true)"
+fi
+[ -x "$LAUNCH" ] || { echo "steam-bigpicture not found"; exit 1; }
+[ -n "${STEAM:-}" ] || { echo "steam not found"; exit 1; }
+
+pidfile="${HOME}/.steam/steam.pid"
+
+steam_running() {
+    [ -f "$pidfile" ] || return 1
+    kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null
+}
+
+if steam_running; then
+    "$STEAM" -shutdown >/dev/null 2>&1 || true
+    for _ in $(seq 1 50); do
+        steam_running || break
+        sleep 0.2
+    done
+    if steam_running; then
+        kill "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || true
+        sleep 0.5
+    fi
+    if steam_running; then
+        kill -9 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || true
+        sleep 0.3
+    fi
+fi
+
+# Helpers that can outlive steam.pid. Exact comm names only, so this
+# script cannot match itself.
+pkill -x steam 2>/dev/null || true
+pkill -x steamwebhelper 2>/dev/null || true
+
+exec "$LAUNCH" "$@"

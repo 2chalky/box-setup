@@ -1,0 +1,8 @@
+[Unit]
+Description=Snapshot chalkyStuff and push to Codeberg
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/bb/.local/bin/box-setup-push

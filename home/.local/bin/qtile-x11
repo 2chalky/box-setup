@@ -1,0 +1,48 @@
+#!/bin/sh
+# Single-path X11 launcher. The packaged xsessions/qtile.desktop Exec line
+# (/bin/sh -c "systemctl ...") is destroyed by SDDM's unquoted word-splitting,
+# so Qtile never starts and SDDM drops back to the greeter.
+logdir="${HOME}/.local/share/qtile"
+mkdir -p "$logdir"
+exec >>"${logdir}/session-start.log" 2>&1
+echo "=== $(date) qtile-x11 ==="
+echo "DISPLAY=${DISPLAY-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY-} XDG_SESSION_TYPE=${XDG_SESSION_TYPE-} DESKTOP_SESSION=${DESKTOP_SESSION-}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-qtile}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-qtile}"
+export XDG_SESSION_TYPE=x11
+export PATH="${HOME}/.local/bin:${PATH}"
+export GTK_THEME=Dracula
+export QT_QPA_PLATFORMTHEME=qt5ct
+export QT_STYLE_OVERRIDE=kvantum
+export XCURSOR_THEME=Dracula-cursors
+export XCURSOR_SIZE=24
+export EDITOR="${EDITOR:-nvim}"
+export VISUAL="${VISUAL:-nvim}"
+export SHELL="${SHELL:-/usr/bin/zsh}"
+# Native X11: do not inherit a leftover Wayland compositor socket.
+unset WAYLAND_DISPLAY
+export GDK_BACKEND=x11
+export QT_QPA_PLATFORM=xcb
+if [ -z "${DISPLAY-}" ]; then
+    echo "ERROR: DISPLAY is unset; cannot start X11 Qtile"
+    exit 1
+fi
+if [ -f "${HOME}/.Xresources" ] && command -v xrdb >/dev/null 2>&1; then
+    xrdb -merge "${HOME}/.Xresources"
+fi
+# Apply before Qtile so it sees the real framebuffer, not the TV's bogus 640x480 EDID.
+if [ -x "${HOME}/.screenlayout/layout.sh" ]; then
+    "${HOME}/.screenlayout/layout.sh" || true
+fi
+command -v xsetroot >/dev/null 2>&1 && xsetroot -cursor_name left_ptr
+dbus-update-activation-environment --systemd \
+    DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+    DESKTOP_SESSION GTK_THEME QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE \
+    QT_QPA_PLATFORM GDK_BACKEND XCURSOR_THEME XCURSOR_SIZE EDITOR VISUAL \
+    2>/dev/null || true
+systemctl --user import-environment \
+    DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+    DESKTOP_SESSION GTK_THEME QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE \
+    QT_QPA_PLATFORM GDK_BACKEND XCURSOR_THEME XCURSOR_SIZE EDITOR VISUAL \
+    2>/dev/null || true
+exec /usr/bin/qtile start -b x11

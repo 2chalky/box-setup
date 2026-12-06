@@ -1,0 +1,10 @@
+amazon-corretto-11
+archlinux-logout-gtk4
+eden
+grok-bot-bin
+neofetch
+omdrop-owl
+proton-pass-cli-bin
+python311
+python-pywal
+sunshine-bin

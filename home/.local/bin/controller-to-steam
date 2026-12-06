@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Switch Qtile to workspace 1 (Steam) when a real gamepad connects.
+
+Ignores the Ducky One 3 Mini's fake joystick, Mouser mouse passthrough,
+and Steam Input / uinput virtual pads. Bluetooth HID (uhid) still matches.
+
+  controller-to-steam         switch now
+  controller-to-steam watch   udev listener (systemd)
+  controller-to-steam test    list js nodes and whether they would switch
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+DEBOUNCE_SEC = 2.0
+# Nintendo, Xbox, 8BitDo, Sony. Ducky is 3233 and must stay off this list.
+PAD_VENDORS = {"057e", "045e", "2dc8", "054c"}
+NAME_RE = re.compile(
+    r"nintendo|xbox|8bitdo|pro controller|dualshock|dualsense|"
+    r"wireless controller|\bgamepad\b",
+    re.I,
+)
+# udev HID sysfs name: 0005:057E:2009.0046 (bus:vendor:product.n)
+HID_PATH_RE = re.compile(
+    r"(?:^|/)([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})(?:\.|/|$)"
+)
+LOG_PATH = os.path.join(
+    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+    "controller-to-steam",
+    "watch.log",
+)
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"controller-to-steam: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def log(msg: str) -> None:
+    line = f"controller-to-steam: {msg}"
+    print(line, flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def load_session_env() -> None:
+    uid = os.getuid()
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    os.environ.setdefault(
+        "DBUS_SESSION_BUS_ADDRESS",
+        f"unix:path={os.environ['XDG_RUNTIME_DIR']}/bus",
+    )
+    if os.environ.get("DISPLAY") and os.environ.get("XAUTHORITY"):
+        return
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "--user", "show-environment"],
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return
+    for line in out.splitlines():
+        if line.startswith(("DISPLAY=", "XAUTHORITY=")) and "=" in line:
+            key, val = line.split("=", 1)
+            os.environ.setdefault(key, val)
+
+
+def current_group() -> str | None:
+    try:
+        raw = subprocess.check_output(
+            ["qtile", "cmd-obj", "-o", "group", "-f", "info"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return str(json.loads(raw).get("name") or "")
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError, TypeError):
+        return None
+
+
+def switch_to_steam() -> int:
+    load_session_env()
+    if current_group() == "1":
+        return 0
+    try:
+        subprocess.check_call(
+            ["qtile", "cmd-obj", "-o", "group", "1", "-f", "toscreen"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        log(f"qtile toscreen failed: {exc}")
+        return 1
+    log("switched to group 1")
+    return 0
+
+
+def _sys_path(dev) -> str:
+    return str(getattr(dev, "sys_path", None) or dev.get("DEVPATH") or "")
+
+
+def _kernel(dev) -> str:
+    name = getattr(dev, "sys_name", None)
+    if name:
+        return str(name)
+    node = str(getattr(dev, "device_node", None) or dev.get("DEVNAME") or "")
+    return os.path.basename(node)
+
+
+def _walk(dev):
+    """Collect udev fields from this node and its parents.
+
+    hid-nintendo Bluetooth js nodes have ID_INPUT_JOYSTICK but no
+    ID_VENDOR_ID / ID_MODEL. The name lives on the input parent; the
+    vendor is in HID_ID / PRODUCT / the uhid sysfs path.
+    """
+    vendor = model = name = hid = product = joy = bus = ""
+    cur = dev
+    for _ in range(8):
+        if cur is None:
+            break
+        get = cur.get
+        vendor = vendor or (get("ID_VENDOR_ID") or get("ID_USB_VENDOR_ID") or "")
+        model = model or (get("ID_MODEL") or get("ID_USB_MODEL") or "")
+        name = name or (get("NAME") or "")
+        hid = hid or (get("HID_ID") or "")
+        product = product or (get("PRODUCT") or "")
+        joy = joy or (get("ID_INPUT_JOYSTICK") or "")
+        bus = bus or (get("ID_BUS") or "")
+        cur = getattr(cur, "parent", None)
+    return {
+        "vendor": vendor.lower(),
+        "model": model.replace("_", " ").strip().strip('"'),
+        "name": name.replace("_", " ").strip().strip('"'),
+        "hid": hid,
+        "product": product,
+        "joy": joy,
+        "bus": bus.lower(),
+    }
+
+
+def _vendor_from_ids(info: dict, path: str) -> str:
+    vendor = info["vendor"]
+    if vendor:
+        return vendor
+    hid = info["hid"]
+    if hid:
+        parts = hid.split(":")
+        if len(parts) >= 2:
+            return parts[1].lower()[-4:]
+    product = info["product"]
+    if product:
+        parts = product.split("/")
+        if len(parts) >= 2:
+            return parts[1].lower().zfill(4)[-4:]
+    match = HID_PATH_RE.search(path)
+    if match:
+        return match.group(2).lower()
+    return ""
+
+
+def is_pad(dev) -> bool:
+    """True for a physical / Bluetooth gamepad we should follow."""
+    kernel = _kernel(dev)
+    if not (kernel.startswith("js") or kernel.startswith("event")):
+        return False
+    path = _sys_path(dev)
+    # Steam Input and Mouser live here. hid-nintendo BT is virtual/misc/uhid.
+    if "/devices/virtual/input/" in path:
+        return False
+    info = _walk(dev)
+    label = (info["name"] or info["model"]).lower()
+    if "ducky" in label or "mouse passthrough" in label or "imu" in label:
+        return False
+    vendor = _vendor_from_ids(info, path)
+    if vendor == "3233":
+        return False
+    # event nodes: only when tagged as a joystick (not IMU / extra HID).
+    if kernel.startswith("event") and info["joy"] != "1":
+        return False
+    if vendor in PAD_VENDORS:
+        return True
+    if NAME_RE.search(info["name"] or info["model"]):
+        return True
+    # Bluetooth hid-nintendo: js + ID_INPUT_JOYSTICK, no ID_VENDOR_ID.
+    return kernel.startswith("js") and info["joy"] == "1"
+
+
+def _label(dev) -> str:
+    info = _walk(dev)
+    vendor = _vendor_from_ids(info, _sys_path(dev)) or "?"
+    model = info["name"] or info["model"] or _kernel(dev)
+    node = getattr(dev, "device_node", None) or dev.get("DEVNAME") or _kernel(dev)
+    hid_product = ""
+    if info["product"]:
+        parts = info["product"].split("/")
+        if len(parts) >= 3:
+            hid_product = parts[2]
+    return f"{node} {vendor}:{hid_product or '?'} {model}"
+
+
+def cmd_test() -> int:
+    import pyudev
+
+    ctx = pyudev.Context()
+    found = False
+    for dev in ctx.list_devices(subsystem="input"):
+        if not _kernel(dev).startswith("js"):
+            continue
+        found = True
+        verdict = "PAD" if is_pad(dev) else "ignore"
+        print(f"{verdict:6}  {_label(dev)}")
+    if not found:
+        print("no /dev/input/js* nodes")
+    return 0
+
+
+def cmd_watch() -> int:
+    import pyudev
+
+    load_session_env()
+    ctx = pyudev.Context()
+    monitor = pyudev.Monitor.from_netlink(ctx)
+    monitor.filter_by(subsystem="input")
+    monitor.start()
+    log("watching for gamepads")
+    last = 0.0
+    for dev in iter(monitor.poll, None):
+        action = getattr(dev, "action", None)
+        if action not in ("add", "bind"):
+            continue
+        kernel = _kernel(dev)
+        if not (kernel.startswith("js") or kernel.startswith("event")):
+            continue
+        if not is_pad(dev):
+            if kernel.startswith("js"):
+                log(f"ignore {action} {_label(dev)}")
+            continue
+        now = time.monotonic()
+        if now - last < DEBOUNCE_SEC:
+            continue
+        last = now
+        log(f"pad {action} {_label(dev)}")
+        switch_to_steam()
+    return 0
+
+
+def main() -> int:
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg in ("", "switch"):
+        return switch_to_steam()
+    if arg == "watch":
+        return cmd_watch()
+    if arg == "test":
+        return cmd_test()
+    die("usage: controller-to-steam [switch|watch|test]", 2)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,36 @@
+# Regenerable / junk
+__pycache__/
+*.pyc
+*.pyo
+*.swp
+*~
+.DS_Store
+
+# Secrets and private keys — never push these
+home/.ssh/
+home/.gnupg/
+home/.grok/
+home/.local/bin/wordcraft
+home/.local/bin/wordcraft-cli
+home/.local/bin/madx
+home/.config/BraveSoftware/
+home/.config/mozilla/
+home/.config/Grok Bot/
+home/.config/Proton/
+home/.config/pulse/
+home/.steam/
+home/Downloads/
+home/.config/Deskflow/tls/
+home/.config/box-setup/
+home/.msmtprc
+home/.config/msmtp/
+home/.config/tdl/
+
+# Nested checkouts copied from the live tree
+home/.local/share/nvim/**/.git/
+
+# ydl output when the script is run from this clone (not the box library)
+video/
+
+# Local git metadata if someone inits inside home/
+home/.git/

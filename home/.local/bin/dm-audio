@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Compat: Super+p then l used to spawn dm-audio.
+exec "${HOME}/.local/bin/2c-audio" "$@"

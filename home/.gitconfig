@@ -1,0 +1,23 @@
+#           /\
+#          /**\
+#         /****\   /\               2chalky
+#        /      \ /**\              https://github.com/2chalky
+#       /  /\    /    \
+#      /  /  \  /      \
+#     /  /    \/ /\     \
+#    /  /      \/  \/\   \
+# __/__/_______/___/__\___
+# git — nvim, GPG signing.
+
+[core]
+	editor = nvim
+[user]
+	name = 2chalky
+	email = 2chalky@users.noreply.github.com
+[commit]
+	gpgsign = false
+[tag]
+	gpgSign = false
+[gpg]
+	format = openpgp
+	program = gpg

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Snapshot this machine into ~/chalkyStuff and push to private Codeberg.
+set -eu
+mkdir -p "${HOME}/.local/state/box-setup"
+exec >>"${HOME}/.local/state/box-setup/push.log" 2>&1
+echo "=== $(date -Iseconds) box-setup-push ==="
+exec "${HOME}/chalkyStuff/snapshot.sh" --push

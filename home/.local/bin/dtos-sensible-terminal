@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#
+# Script name: dtos-sensible-terminal
+# Description: Launches a terminal emulator if one is present.
+# Dependencies: one of the terminals listed
+# GitLab: https://www.gitlab.com/dtos/etc/dtos-local-bin/
+# License: https://www.gitlab.com/dtos/etc/dtos-local-bin/
+# Contributors: Derek Taylor
+
+# shellcheck disable=SC1091
+source "$HOME"/.config/dtos-settings/dtos.conf
+
+for terminal in $DTOSTERM $TERMINAL alacritty kitty wezterm foot konsole qterminal terminology gnome-terminal xfce4-terminal mate-terminal lxterminal ghostty urxvt rxvt st uxterm xterm roxterm ; do
+    if command -v $terminal >/dev/null 2>&1; then
+        exec $terminal "$@"
+    fi
+done
+
+echo "Failed to find a suitable terminal."

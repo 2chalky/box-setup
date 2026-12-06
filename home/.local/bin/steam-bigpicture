@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Launch Steam Gamepad UI (the current Big Picture) as a normal X window.
+#
+# Do not pass -fulldesktopres. Steam then retunes RandR; Qtile can replace
+# the real HDMI screen with a dummy 0x0 Screen, which destroys the bar and
+# makes tiled windows flash then vanish. Fullscreen is the WM's job.
+#
+# Passing -gamepadui to an already-running desktop client is ignored: Steam
+# just raises the desktop window. Quit that first.
+
+set -u
+
+STEAM="${HOME}/.local/bin/steam"
+if [ ! -x "$STEAM" ]; then
+    STEAM="$(command -v steam || true)"
+fi
+[ -n "$STEAM" ] || { echo "steam not found"; exit 1; }
+
+pidfile="${HOME}/.steam/steam.pid"
+layout="${HOME}/.screenlayout/layout.sh"
+
+steam_running() {
+    [ -f "$pidfile" ] || return 1
+    kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null
+}
+
+# steamwebhelper -uimode=7 is the desktop client, not Gamepad UI.
+desktop_ui() {
+    pgrep -af 'steamwebhelper' | grep -q -- '-uimode=7'
+}
+
+restore_desktop() {
+    if [ -x "$layout" ]; then
+        "$layout" || true
+    fi
+}
+
+if steam_running && desktop_ui; then
+    "$STEAM" -shutdown >/dev/null 2>&1 || true
+    for _ in $(seq 1 50); do
+        steam_running || break
+        sleep 0.2
+    done
+    if steam_running; then
+        kill "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || true
+        sleep 0.5
+    fi
+fi
+
+export STEAM_BIGPICTURE=1
+"$STEAM" -gamepadui "$@"
+status=$?
+restore_desktop
+exit "$status"

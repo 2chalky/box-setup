@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git against the bare repo ~/dotfiles with work tree $HOME (live Linux configs).
+# Same as the `config` alias in ~/.zshrc and ~/.bashrc.
+exec /usr/bin/git --git-dir="${HOME}/dotfiles" --work-tree="${HOME}" "$@"

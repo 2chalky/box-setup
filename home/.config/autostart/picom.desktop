@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=picom
+Exec=picom
+Hidden=true
+NoDisplay=true
+Comment=Disabled: Qtile autostart.sh starts picom with the Dracula config.

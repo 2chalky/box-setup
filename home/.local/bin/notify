@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Pop a dunst notification from SSH or a script. Does not need a graphical shell.
+# Usage: notify MESSAGE ...
+#        echo MESSAGE | notify
+#
+# Silent. Exclusive-fullscreen games (and Sunshine KMS capture) hide the
+# dunst overlay; this does not play a sound then.
+
+set -euo pipefail
+
+if [[ "$(id -un)" != "bb" ]]; then
+  echo "notify: run as bb (after su - bb). dunst is on bb's session bus." >&2
+  exit 1
+fi
+
+uid="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${uid}}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+if [[ $# -gt 0 ]]; then
+  msg="$*"
+else
+  msg="$(cat)"
+fi
+msg="${msg%"${msg##*[![:space:]]}"}"
+if [[ -z "$msg" ]]; then
+  echo "usage: notify MESSAGE" >&2
+  exit 2
+fi
+
+if [[ ! -S "${XDG_RUNTIME_DIR}/bus" ]]; then
+  echo "notify: no session bus at ${XDG_RUNTIME_DIR}/bus (is Qtile logged in?)" >&2
+  exit 1
+fi
+
+# Critical uses dunst's red frame. -t 10000 keeps the usual 10s timeout
+# (dunst's critical default is sticky / timeout 0).
+exec notify-send --app-name=notify --urgency=critical --expire-time=10000 -- "$msg"

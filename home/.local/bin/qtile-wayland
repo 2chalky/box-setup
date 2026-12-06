@@ -1,0 +1,25 @@
+#!/bin/sh
+# Quote-free Wayland launcher. SDDM + fish cannot run a nested-quoted Exec
+# line, and leftover DISPLAY from the X11 greeter would nest Qtile inside X.
+logdir="${HOME}/.local/share/qtile"
+mkdir -p "$logdir"
+exec >>"${logdir}/session-start.log" 2>&1
+echo "=== $(date) qtile-wayland ==="
+echo "DISPLAY=${DISPLAY-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY-} XDG_SESSION_TYPE=${XDG_SESSION_TYPE-} DESKTOP_SESSION=${DESKTOP_SESSION-}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-qtile}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-qtile}"
+export XDG_SESSION_TYPE=wayland
+export PATH="${HOME}/.local/bin:${PATH}"
+# Override /etc/environment so GTK/Qt apps follow Dracula in this session.
+export GTK_THEME=Dracula
+export QT_QPA_PLATFORMTHEME=qt5ct
+export QT_STYLE_OVERRIDE=kvantum
+export XCURSOR_THEME=Dracula-cursors
+export XCURSOR_SIZE=24
+export EDITOR=nvim
+export VISUAL=nvim
+export SHELL=/usr/bin/zsh
+# Native compositor: do not nest inside SDDM's X greeter.
+unset DISPLAY
+unset WAYLAND_DISPLAY
+exec /usr/bin/qtile start -b wayland

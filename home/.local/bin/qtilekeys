@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# List Qtile keybindings as a plain table (for qtilekeys-yad).
+# Avoids the 'rich' dependency so the bar helper cannot open empty.
+
+import argparse
+import os
+import sys
+from operator import itemgetter
+
+sys.path.insert(0, os.path.expanduser("~/.config/qtile/"))
+
+from config import keys  # noqa: E402
+
+
+def collect_rows():
+    rows = []
+    for key in keys:
+        if hasattr(key, "submappings") and key.submappings:
+            chord = getattr(key, "key", "")
+            mods = " + ".join(key.modifiers)
+            for subkey in key.submappings:
+                rows.append(
+                    [
+                        mods,
+                        f"{chord} => {subkey.key}",
+                        getattr(subkey, "desc", "") or "",
+                    ]
+                )
+        else:
+            rows.append(
+                [
+                    " + ".join(getattr(key, "modifiers", []) or []),
+                    getattr(key, "key", "") or "",
+                    getattr(key, "desc", "") or "",
+                ]
+            )
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description="List Qtile keybindings")
+    parser.add_argument(
+        "--config",
+        dest="sorting",
+        action="store_const",
+        const="config",
+        default="keys",
+        help="Keep config.py order instead of sorting by key",
+    )
+    parser.add_argument("--search", help="Filter by description")
+    args = parser.parse_args()
+
+    rows = collect_rows()
+    if args.sorting == "keys":
+        rows.sort(key=itemgetter(1))
+    if args.search:
+        needle = args.search.lower()
+        rows = [r for r in rows if needle in r[2].lower()]
+
+    if not rows:
+        print("No keybindings found.", file=sys.stderr)
+        sys.exit(1)
+
+    w0 = max(len("Modifier"), max(len(r[0]) for r in rows))
+    w1 = max(len("Key"), max(len(r[1]) for r in rows))
+    print(f"{'Modifier':<{w0}}  {'Key':<{w1}}  Desc")
+    print(f"{'-' * w0}  {'-' * w1}  {'-' * 4}")
+    for mods, key, desc in rows:
+        print(f"{mods:<{w0}}  {key:<{w1}}  {desc}")
+
+
+if __name__ == "__main__":
+    main()

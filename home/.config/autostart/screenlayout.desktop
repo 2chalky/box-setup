@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Screen layout
+Comment=Force a TV-safe HDMI mode instead of the broken 640x480 EDID default
+Exec=/home/bb/.screenlayout/layout.sh
+X-GNOME-Autostart-enabled=true
+Hidden=false
+NoDisplay=true
+StartupNotify=false
+Terminal=false

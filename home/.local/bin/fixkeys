@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# Script name: fixkeys
+# Description: Fix Arch Linux keyring issues
+# Dependencies: 
+# GitLab: https://www.gitlab.com/dtos/etc/dtos-local-bin/
+# License: https://www.gitlab.com/dtos/etc/dtos-local-bin/
+# Contributors: Derek Taylor
+
+BOLD='\e[1m'
+GREEN='\e[92m'
+YELLOW='\e[93m'
+RESET='\e[0m'
+
+print_title () {
+    echo -ne "${BOLD}${YELLOW}$1${RESET}\n"
+}
+
+print_info () {
+    echo -ne "${BOLD}${GREEN}>> $1${RESET}\n"
+}
+
+print_title "Fixing Pacman Keys" && sleep 1
+
+print_info "Removing existing keys"
+doas rm /var/lib/pacman/sync/* && sleep 1
+
+print_info "Removing gnupg files"
+doas rm -r /etc/pacman.d/gnupg/* && sleep 1
+
+print_info "Initializing and populating new keys"
+doas pacman-key --init
+doas pacman-key --populate
+
+print_info "Updating archlinux-keyring package"
+doas pacman -Sy --noconfirm archlinux-keyring
+
+print_info "Completed!"

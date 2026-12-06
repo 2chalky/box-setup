@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Fan curves for this box: quiet GPU + front intake always above exhaust.
+
+GPU (RX 6900 XT): junction temp, zero-RPM until ~62 °C, then a slow ramp.
+Case (IT8688 as it8689). X570 AORUS ELITE map (HWiNFO/SIV):
+pwm1 CPU_FAN, pwm2 SYS_FAN1, pwm3 SYS_FAN2, pwm4 chipset, pwm5 CPU_OPT.
+Front intake is two fans on CPU_OPT (pwm5). Exhaust is one fan on SYS_FAN2 (pwm3).
+CPU cooler is two fans on a splitter on CPU_FAN (pwm1, BIOS auto). SYS_FAN1 empty.
+
+  gpu-fan            run the loop (systemd)
+  gpu-fan once       apply one sample and exit
+  gpu-fan restore    firmware auto on GPU + case
+  gpu-fan status     print temps / pwm / rpm
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HWMON = Path("/sys/class/hwmon")
+
+# GPU junction °C → percent. Manual pwm=0 still spins ~500 RPM, so 0% means
+# hand the GPU fan back to firmware auto (real zero-RPM).
+GPU_CURVE = (
+    (0, 0),
+    (62, 0),
+    (70, 18),
+    (78, 28),
+    (86, 40),
+    (92, 55),
+    (97, 75),
+    (102, 100),
+)
+
+# Case fans follow max(CPU Tctl, GPU junction). Percents of 255.
+# Front is always EXHAUST_GAP points above exhaust.
+FRONT_CURVE = (
+    (0, 42),
+    (50, 46),
+    (65, 55),
+    (78, 65),
+    (88, 78),
+    (96, 90),
+)
+EXHAUST_GAP = 16  # percentage points front stays above exhaust
+EXHAUST_MIN = 22
+
+# it87 channels on this X570 AORUS ELITE WIFI.
+# Silk names: fan1 CPU_FAN, fan2 SYS_FAN1, fan3 SYS_FAN2, fan4 chipset, fan5 CPU_OPT.
+FRONT_CHS = (5,)  # CPU_OPT — two front intakes on a splitter
+EXHAUST_CH = 3  # SYS_FAN2 — one exhaust
+# pwm2 SYS_FAN1 empty. pwm4 chipset BIOS. pwm1 CPU_FAN two-on-splitter, BIOS auto.
+
+INTERVAL = 2.0
+HYST_C = 3.0
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"gpu-fan: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def hwmon_by_name(*names: str) -> Path | None:
+    if not HWMON.is_dir():
+        return None
+    for hw in sorted(HWMON.iterdir()):
+        name_p = hw / "name"
+        if not name_p.exists():
+            continue
+        if name_p.read_text().strip() in names:
+            return hw
+    return None
+
+
+def read_int(path: Path) -> int:
+    return int(path.read_text().strip())
+
+
+def write_attr(path: Path, value: int) -> None:
+    data = f"{int(value)}\n"
+    try:
+        path.write_text(data)
+        return
+    except PermissionError:
+        pass
+    r = subprocess.run(
+        ["sudo", "-n", "tee", str(path)],
+        input=data,
+        text=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        die(f"cannot write {path}: {err or 'permission denied'}")
+
+
+def ensure_writable(*paths: Path) -> None:
+    need = [p for p in paths if p.exists() and not os.access(p, os.W_OK)]
+    if not need:
+        return
+    quoted = " ".join(str(p) for p in need)
+    r = subprocess.run(
+        ["sudo", "-n", "sh", "-c", f"chgrp video {quoted} && chmod g+w {quoted}"],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    still = [p for p in need if not os.access(p, os.W_OK)]
+    if r.returncode != 0 or still:
+        err = (r.stderr or "").strip()
+        die(f"cannot chmod pwm (need video group or sudo): {err}")
+
+
+def pct_for_temp(temp_c: float, curve: tuple) -> int:
+    if temp_c <= curve[0][0]:
+        return curve[0][1]
+    for (t0, p0), (t1, p1) in zip(curve, curve[1:]):
+        if temp_c <= t1:
+            if t1 == t0:
+                return p1
+            frac = (temp_c - t0) / (t1 - t0)
+            return round(p0 + frac * (p1 - p0))
+    return curve[-1][1]
+
+
+def labelled_temp(hw: Path, want: str, fallback: str = "temp1_input") -> float:
+    for path in sorted(hw.glob("temp*_input")):
+        idx = path.name[4:].split("_", 1)[0]
+        lab = hw / f"temp{idx}_label"
+        if lab.exists() and lab.read_text().strip() == want:
+            return read_int(path) / 1000.0
+    return read_int(hw / fallback) / 1000.0
+
+
+def gpu_hw() -> Path:
+    hw = hwmon_by_name("amdgpu")
+    if hw is None or not (hw / "pwm1").exists():
+        die("amdgpu hwmon pwm1 not found")
+    return hw
+
+
+def it87_hw() -> Path | None:
+    return hwmon_by_name("it8689", "it8688", "it87")
+
+
+def apply_gpu(hw: Path, pct: int) -> None:
+    if pct <= 0:
+        if read_int(hw / "pwm1_enable") != 2:
+            write_attr(hw / "pwm1_enable", 2)
+        return
+    pwm = max(0, min(255, round(pct * 255 / 100)))
+    if read_int(hw / "pwm1_enable") != 1:
+        write_attr(hw / "pwm1_enable", 1)
+    write_attr(hw / "pwm1", pwm)
+
+
+def apply_case_ch(hw: Path, ch: int, pct: int) -> None:
+    pwm_p = hw / f"pwm{ch}"
+    en_p = hw / f"pwm{ch}_enable"
+    if not pwm_p.exists():
+        return
+    pwm = max(0, min(255, round(pct * 255 / 100)))
+    if read_int(en_p) != 1:
+        write_attr(en_p, 1)
+    write_attr(pwm_p, pwm)
+
+
+def restore_all() -> None:
+    g = gpu_hw()
+    ensure_writable(g / "pwm1", g / "pwm1_enable")
+    write_attr(g / "pwm1_enable", 2)
+    it = it87_hw()
+    if it is not None:
+        paths = []
+        for ch in (*FRONT_CHS, EXHAUST_CH):
+            paths.extend([it / f"pwm{ch}", it / f"pwm{ch}_enable"])
+        ensure_writable(*paths)
+        for ch in (*FRONT_CHS, EXHAUST_CH):
+            write_attr(it / f"pwm{ch}_enable", 2)
+
+
+def status_text() -> str:
+    g = gpu_hw()
+    junc = labelled_temp(g, "junction")
+    gpwm = read_int(g / "pwm1")
+    gen = read_int(g / "pwm1_enable")
+    grpm = read_int(g / "fan1_input") if (g / "fan1_input").exists() else -1
+    gmode = {0: "off", 1: "manual", 2: "auto"}.get(gen, str(gen))
+    lines = [
+        f"GPU   junction {junc:.0f}°C  fan {round(gpwm * 100 / 255)}%  {grpm} RPM  {gmode}"
+    ]
+    k10 = hwmon_by_name("k10temp")
+    if k10 is not None:
+        tctl = labelled_temp(k10, "Tctl")
+        lines.append(f"CPU   Tctl {tctl:.0f}°C")
+    it = it87_hw()
+    if it is None:
+        lines.append("case  it87 not loaded")
+        return "\n".join(lines)
+    names = {
+        1: "CPU_FAN",
+        2: "SYS_FAN1 empty",
+        3: "SYS_FAN2 exhaust",
+        4: "chipset",
+        5: "CPU_OPT front",
+    }
+    for i in range(1, 6):
+        fan = it / f"fan{i}_input"
+        pwm = it / f"pwm{i}"
+        en = it / f"pwm{i}_enable"
+        if not fan.exists():
+            continue
+        rpm = read_int(fan)
+        pw = read_int(pwm) if pwm.exists() else -1
+        mode = {0: "off", 1: "manual", 2: "auto"}.get(read_int(en), "?") if en.exists() else "?"
+        mark = names.get(i, str(i))
+        lines.append(f"case  pwm{i}/{mark:12}  {round(pw * 100 / 255) if pw >= 0 else '?':3}%  {rpm:5} RPM  {mode}")
+    return "\n".join(lines)
+
+
+def loop(once: bool) -> None:
+    g = gpu_hw()
+    ensure_writable(g / "pwm1", g / "pwm1_enable")
+    it = it87_hw()
+    if it is not None:
+        paths = []
+        for ch in (*FRONT_CHS, EXHAUST_CH):
+            paths.extend([it / f"pwm{ch}", it / f"pwm{ch}_enable"])
+        ensure_writable(*paths)
+    k10 = hwmon_by_name("k10temp")
+    last_gpu = None
+    peak_gpu = 0.0
+    last_front = None
+    while True:
+        junc = labelled_temp(g, "junction")
+        gpu_want = pct_for_temp(junc, GPU_CURVE)
+        if last_gpu is not None and gpu_want < last_gpu and (peak_gpu - junc) < HYST_C:
+            gpu_want = last_gpu
+        else:
+            peak_gpu = junc if last_gpu is None or gpu_want >= last_gpu else peak_gpu
+        if last_gpu is None or abs(gpu_want - last_gpu) >= 2:
+            apply_gpu(g, gpu_want)
+            last_gpu = gpu_want
+
+        if it is not None:
+            tctl = labelled_temp(k10, "Tctl") if k10 is not None else junc
+            case_t = max(junc, tctl)
+            front = pct_for_temp(case_t, FRONT_CURVE)
+            exhaust = max(EXHAUST_MIN, front - EXHAUST_GAP)
+            if last_front is None or abs(front - last_front) >= 2:
+                for ch in FRONT_CHS:
+                    apply_case_ch(it, ch, front)
+                apply_case_ch(it, EXHAUST_CH, exhaust)
+                last_front = front
+
+        if once:
+            print(status_text())
+            return
+        time.sleep(INTERVAL)
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else "run"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd == "status":
+        print(status_text())
+        return 0
+    if cmd == "restore":
+        restore_all()
+        print("restored firmware auto")
+        print(status_text())
+        return 0
+    if cmd in ("run", "once"):
+        try:
+            loop(once=(cmd == "once"))
+        except KeyboardInterrupt:
+            try:
+                restore_all()
+            except Exception:
+                pass
+            print("gpu-fan: restored auto")
+        return 0
+    die(f"unknown command {cmd!r} (try gpu-fan --help)")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Prefer the real xwallpaper binary once it is installed. Until then, dm-setbg
+# and similar scripts can set an X11 wallpaper through feh.
+if [ -x /usr/bin/xwallpaper ]; then
+    exec /usr/bin/xwallpaper "$@"
+fi
+
+file=""
+mode="fill"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --stretch|--zoom|--output)
+            [ "$1" = --output ] && shift
+            mode=fill
+            shift
+            ;;
+        --maximize)
+            mode=max
+            shift
+            ;;
+        --center)
+            mode=center
+            shift
+            ;;
+        --tile)
+            mode=tile
+            shift
+            ;;
+        --focus|--no-randr|--daemon|--clear)
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            file="$1"
+            shift
+            ;;
+    esac
+done
+[ -n "${file}" ] || { echo "xwallpaper shim: no image given" >&2; exit 1; }
+command -v feh >/dev/null 2>&1 || { echo "xwallpaper shim: feh is not installed" >&2; exit 1; }
+case "$mode" in
+    max) exec feh --no-fehbg --bg-max "$file" ;;
+    center) exec feh --no-fehbg --bg-center "$file" ;;
+    tile) exec feh --no-fehbg --bg-tile "$file" ;;
+    *) exec feh --no-fehbg --bg-fill "$file" ;;
+esac

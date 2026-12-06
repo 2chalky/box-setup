@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#
+# Script name: 2c-steam
+# Description: Kill Steam and relaunch Gamepad UI (Big Picture).
+# Dependencies: dmenu, fzf, rofi, steam-bigpicture-restart
+# Contributors: bb
+
+set -euo pipefail
+
+# shellcheck disable=SC1091
+source ./_dm-helper.sh 2>/dev/null || source _dm-helper.sh 2>/dev/null
+
+source_dmscripts_configs
+
+if configs_are_different; then
+    echo "$(date): configs are different" >>"$DM_CONFIG_DIFF_LOGFILE"
+    sleep 1
+fi
+
+RESTART="${HOME}/.local/bin/steam-bigpicture-restart"
+STEAM="${HOME}/.local/bin/steam"
+LOG="/tmp/steam-bigpicture.log"
+
+if [ ! -x "$STEAM" ]; then
+    STEAM="$(command -v steam || true)"
+fi
+
+main() {
+    declare -a options=(
+        "Restart Big Picture"
+        "Shutdown Steam"
+        "Quit"
+    )
+
+    choice=$(printf '%s\n' "${options[@]}" | ${MENU} 'Steam:')
+
+    case $choice in
+    'Restart Big Picture')
+        [ -x "$RESTART" ] || { echo "steam-bigpicture-restart not found"; exit 1; }
+        notify "Restarting Steam Big Picture" >/dev/null 2>&1 || true
+        setsid -f "$RESTART" >>"$LOG" 2>&1
+        ;;
+    'Shutdown Steam')
+        [ -n "${STEAM:-}" ] || { echo "steam not found"; exit 1; }
+        notify "Shutting down Steam" >/dev/null 2>&1 || true
+        "$STEAM" -shutdown >/dev/null 2>&1 || true
+        ;;
+    'Quit' | '')
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+    esac
+}
+
+MENU="$(get_menu_program "$@")"
+[[ "${BASH_SOURCE[0]}" == "${0}" ]] && main

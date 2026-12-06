@@ -1,0 +1,18 @@
+//           /\
+//          /**\
+//         /****\   /\               2chalky
+//        /      \ /**\              https://codeberg.org/2chalky
+//       /  /\    /    \
+//      /  /  \  /      \
+//     /  /    \/ /\     \
+//    /  /      \/  \/\   \
+// __/__/_______/___/__\___
+// Rofi.
+
+configuration {
+ modi: "window,drun,ssh,combi";
+ font: "hack 10";
+ combi-modi: "window,drun,ssh";
+ }
+@theme "~/.config/rofi/themes/dtos-center.rasi"
+

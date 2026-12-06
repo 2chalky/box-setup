@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#
+# Script name: qtilekeys-yad
+# Description: Get a list of all your qtile keybindings in a yad window.
+# Dependencies: qtilekeys, yad
+# GitLab: https://www.gitlab.com/dtos/etc/dtos-local-bin
+# License: https://www.gitlab.com/dtos/etc/dtos-local-bin
+# Contributors: Derek Taylor
+
+set -euo pipefail
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+if ! qtilekeys 2>/tmp/qtilekeys.err \
+        | sed -e 's/mod4/super/g' -e 's/mod1/alt/g' -e 's/│//g' \
+        | grep -E 'super|alt|control|Modifier|^-' \
+        >"$tmp"; then
+    :
+fi
+
+if [[ ! -s "$tmp" ]]; then
+    {
+        echo "qtilekeys produced no keybindings."
+        echo
+        cat /tmp/qtilekeys.err 2>/dev/null || true
+    } >"$tmp"
+fi
+
+yad --text-info --title="Qtile Keybindings" --width=900 --height=700 \
+    --fontname="Ubuntu Mono 11" --filename="$tmp"

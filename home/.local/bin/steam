@@ -1,0 +1,7 @@
+#!/bin/sh
+# Steam's CEF UI is more stable as an XWayland client on Qtile. Do not export
+# SDL_VIDEODRIVER here — that would force Proton games onto XWayland too.
+if [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
+    export GDK_BACKEND=x11
+fi
+exec /usr/bin/steam "$@"

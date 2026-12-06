@@ -1,0 +1,13 @@
+[Unit]
+Description=Quiet GPU fan curve; front case intake above exhaust
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/bb/.local/bin/gpu-fan run
+ExecStop=/home/bb/.local/bin/gpu-fan restore
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

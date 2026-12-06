@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# Stop every game Steam launched, plus Eden and PCSX2.
+# The Steam client and Big Picture stay up.
+# Game reapers share a process group with steam-bigpicture, and an
+# emulator can share a group with the shell that started it, so this
+# signals matching PIDs and their children only.
+set -u
+
+steam_bin() {
+  local bin="${HOME}/.local/bin/steam"
+  if [[ ! -x $bin ]]; then
+    bin=$(command -v steam || true)
+  fi
+  printf '%s\n' "$bin"
+}
+
+list_reapers() {
+  local dir pid cmd appid
+  shopt -s nullglob
+  for dir in /proc/[0-9]*; do
+    pid=${dir##*/}
+    [[ -r $dir/cmdline ]] || continue
+    cmd=$(tr '\0' ' ' < "$dir/cmdline" 2>/dev/null) || continue
+    [[ $cmd == *'reaper SteamLaunch AppId='* ]] || continue
+    appid=${cmd#*AppId=}
+    appid=${appid%%[!0-9]*}
+    [[ $appid =~ ^[0-9]+$ ]] || continue
+    printf '%s %s\n' "$pid" "$appid"
+  done
+}
+
+game_name() {
+  local id=$1 f name
+  shopt -s nullglob
+  for f in \
+    "${HOME}/.local/share/Steam/steamapps/appmanifest_${id}.acf" \
+    /mnt/data/SteamLibrary/steamapps/appmanifest_"${id}".acf \
+    /mnt/data/*/steamapps/appmanifest_"${id}".acf
+  do
+    [[ -f $f ]] || continue
+    name=$(awk -F '"' '/"name"/ { print $4; exit }' "$f")
+    if [[ -n ${name:-} ]]; then
+      printf '%s\n' "$name"
+      return
+    fi
+  done
+  printf '%s\n' "$id"
+}
+
+descendants() {
+  local pid=$1 child kids
+  kids=$(ps -o pid= --ppid "$pid" 2>/dev/null) || return 0
+  for child in $kids; do
+    descendants "$child"
+    printf '%s\n' "$child"
+  done
+}
+
+signal_pid() {
+  local sig=$1 pid=$2 child
+  while IFS= read -r child; do
+    [[ -n $child ]] || continue
+    kill "-$sig" "$child" 2>/dev/null || true
+  done < <(descendants "$pid")
+  kill "-$sig" "$pid" 2>/dev/null || true
+}
+
+overlay_pids() {
+  local appid=$1 dir pid cmd
+  shopt -s nullglob
+  for dir in /proc/[0-9]*; do
+    pid=${dir##*/}
+    [[ -r $dir/cmdline ]] || continue
+    cmd=$(tr '\0' ' ' < "$dir/cmdline" 2>/dev/null) || continue
+    [[ $cmd == *gameoverlayui* && $cmd == *"-gameid ${appid}"* ]] || continue
+    printf '%s\n' "$pid"
+  done
+}
+
+# Eden is /usr/bin/eden (the wrapper execs it). eden-cli is the same
+# emulator started on a game. eden-room is a lobby server and is left alone.
+# PCSX2's AppImage shows up twice: pcsx2-qt (comm AppRun) and the
+# mount helper whose exe is pcsx2.AppImage.
+emulator_kind() {
+  local pid=$1 exe argv0 argv1 base
+  [[ $pid -gt 1 ]] || return 1
+  [[ $pid -eq $$ || $pid -eq ${PPID:-0} ]] && return 1
+  [[ -r /proc/$pid/cmdline ]] || return 1
+  exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
+  argv0=""
+  argv1=""
+  {
+    IFS= read -r -d '' argv0 || true
+    IFS= read -r -d '' argv1 || true
+  } < "/proc/$pid/cmdline"
+  base=${exe##*/}
+  case $base in
+    eden|eden-cli)
+      printf '%s\n' Eden
+      return 0
+      ;;
+    pcsx2-qt|pcsx2.AppImage)
+      printf '%s\n' PCSX2
+      return 0
+      ;;
+  esac
+  case $argv0 in
+    "${HOME}/.local/bin/eden"|/usr/bin/eden|/usr/bin/eden-cli)
+      printf '%s\n' Eden
+      return 0
+      ;;
+    "${HOME}/.local/bin/pcsx2"|"${HOME}/.local/opt/pcsx2/pcsx2.AppImage")
+      printf '%s\n' PCSX2
+      return 0
+      ;;
+  esac
+  case ${argv0##*/} in
+    sh|bash|dash)
+      case $argv1 in
+        "${HOME}/.local/bin/eden")
+          printf '%s\n' Eden
+          return 0
+          ;;
+        "${HOME}/.local/bin/pcsx2")
+          printf '%s\n' PCSX2
+          return 0
+          ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
+list_emulators() {
+  local dir pid kind
+  shopt -s nullglob
+  for dir in /proc/[0-9]*; do
+    pid=${dir##*/}
+    kind=$(emulator_kind "$pid") || continue
+    printf '%s %s\n' "$pid" "$kind"
+  done
+}
+
+is_appimage_runtime() {
+  local exe
+  exe=$(readlink -f "/proc/$1/exe" 2>/dev/null || true)
+  [[ ${exe##*/} == pcsx2.AppImage ]]
+}
+
+signal_pids() {
+  local sig=$1 pids=$2 pid
+  [[ -n $pids ]] || return 0
+  while read -r pid; do
+    [[ -n $pid ]] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    signal_pid "$sig" "$pid"
+  done <<< "$pids"
+}
+
+wait_pids() {
+  local pids=$1 pid i alive
+  [[ -n $pids ]] || return 0
+  for i in $(seq 1 20); do
+    alive=0
+    while read -r pid; do
+      [[ -n $pid ]] || continue
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done <<< "$pids"
+    [[ $alive -eq 0 ]] && return 0
+    sleep 0.25
+  done
+}
+
+stop_steam_games() {
+  local bin rows pid id opid
+  bin=$(steam_bin)
+  rows=$(list_reapers | sort -u)
+  if [[ -z $rows ]]; then
+    return 1
+  fi
+  if [[ -n $bin && -x $bin ]]; then
+    while read -r _ id; do
+      [[ -n ${id:-} ]] || continue
+      echo "stopping $(game_name "$id") ($id)"
+      "$bin" +app_stop "$id" 1 >/dev/null 2>&1 || true
+    done <<< "$rows"
+    for _ in $(seq 1 20); do
+      rows=$(list_reapers | sort -u)
+      [[ -z $rows ]] && break
+      sleep 0.25
+    done
+  else
+    echo "steam not found; signaling games directly" >&2
+  fi
+
+  if [[ -n $rows ]]; then
+    while read -r pid id; do
+      [[ -n ${pid:-} ]] || continue
+      echo "killing $(game_name "$id") ($id)"
+      signal_pid TERM "$pid"
+      while read -r opid; do
+        kill -TERM "$opid" 2>/dev/null || true
+      done < <(overlay_pids "$id")
+    done <<< "$rows"
+    sleep 0.5
+    rows=$(list_reapers | sort -u)
+    if [[ -n $rows ]]; then
+      while read -r pid id; do
+        [[ -n ${pid:-} ]] || continue
+        signal_pid KILL "$pid"
+        while read -r opid; do
+          kill -KILL "$opid" 2>/dev/null || true
+        done < <(overlay_pids "$id")
+      done <<< "$rows"
+    fi
+  fi
+
+  rows=$(list_reapers | sort -u)
+  if [[ -z $rows ]]; then
+    return 0
+  fi
+  echo "still running:" >&2
+  echo "$rows" >&2
+  return 3
+}
+
+stop_emulators() {
+  local rows names kind pid app_pids runtime_pids
+  rows=$(list_emulators | sort -u)
+  if [[ -z $rows ]]; then
+    return 1
+  fi
+  names=$(printf '%s\n' "$rows" | awk '{ print $2 }' | sort -u)
+  while read -r kind; do
+    [[ -n ${kind:-} ]] || continue
+    echo "stopping $kind"
+  done <<< "$names"
+
+  app_pids=$(
+    while read -r pid kind; do
+      [[ -n ${pid:-} ]] || continue
+      is_appimage_runtime "$pid" && continue
+      printf '%s\n' "$pid"
+    done <<< "$rows"
+  )
+  runtime_pids=$(
+    while read -r pid kind; do
+      [[ -n ${pid:-} ]] || continue
+      is_appimage_runtime "$pid" || continue
+      printf '%s\n' "$pid"
+    done <<< "$rows"
+  )
+
+  signal_pids TERM "$app_pids"
+  wait_pids "$app_pids"
+  signal_pids KILL "$app_pids"
+  signal_pids TERM "$runtime_pids"
+  wait_pids "$runtime_pids"
+  signal_pids KILL "$runtime_pids"
+
+  rows=$(list_emulators | sort -u)
+  if [[ -z $rows ]]; then
+    return 0
+  fi
+  echo "still running:" >&2
+  echo "$rows" >&2
+  return 3
+}
+
+main() {
+  local steam_rc emu_rc
+  stop_steam_games
+  steam_rc=$?
+  stop_emulators
+  emu_rc=$?
+  if [[ $steam_rc -eq 3 || $emu_rc -eq 3 ]]; then
+    exit 1
+  fi
+  if [[ $steam_rc -eq 1 && $emu_rc -eq 1 ]]; then
+    echo "no games running"
+    exit 0
+  fi
+  echo "games closed"
+  exit 0
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
